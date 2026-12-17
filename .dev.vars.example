@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local development.
+# For production, run:
+#   npx wrangler secret put ADMIN_PASSWORD
+#   npx wrangler secret put SESSION_SECRET
+ADMIN_PASSWORD=change-me-strong-password
+SESSION_SECRET=change-me-random-32-char-secret
