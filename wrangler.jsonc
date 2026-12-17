@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "arihant-hosiery",
+  "name": "website",
   "main": "./src/worker/index.ts",
   "compatibility_date": "2026-12-10",
   "compatibility_flags": ["nodejs_compat"],
@@ -27,12 +27,6 @@
     {
       "binding": "DB",
       "database_name": "shopshowcase-db"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "BUCKET",
-      "bucket_name": "shopshowcase-images"
     }
   ]
 }

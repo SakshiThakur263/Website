@@ -1,14 +1,15 @@
 # Arihant Hosiery — Product Showcase + WhatsApp & Shop Address Storefront
 
-A Cloudflare Workers full-stack product showcase website (React + Vite + Tailwind CSS + Hono + Cloudflare D1 + R2) with **zero online payment gateway**:
+A Cloudflare Workers full-stack product showcase website (React + Vite + Tailwind CSS + Hono + Cloudflare D1) with **zero online payment gateway** and **zero R2 billing required**:
 
 - **Buy / Order Modal**: Clicking **Buy Now** on any product or from the Bag opens two direct options:
   1. **Order on WhatsApp** (auto-fills product name, SKU, option, quantity, price, and customer note into a `wa.me` link).
   2. **Visit Our Shop** (displays full shop address in Jabalpur, opening hours, phone number, email, Copy Address button, and Google Maps directions).
 - **Category-wise Admin Panel (`/admin`)**:
   - Create, rename, and delete categories.
-  - Filter products by category, upload new items with photos stored in Cloudflare R2, toggle In Stock / Out of Stock, delete individual items, bulk-delete selected items, or clear all items in a category.
-  - Update Shop Address, Google Maps link, WhatsApp number, Email, Announcement Bar, and Hero text directly from the Admin Settings tab.
+  - Filter products by category, upload new items with photos stored in Cloudflare D1, toggle In Stock / Out of Stock, delete individual items, bulk-delete selected items, or clear all items in a category.
+  - Manage Ads & Promotional Banners (`Ads & Banners` tab).
+  - Update Shop Address, Google Maps link, WhatsApp number, Email, Announcement Bar, and Hero Photo/Video directly from Admin Settings.
 
 ## Local Development
 
@@ -30,13 +31,11 @@ A Cloudflare Workers full-stack product showcase website (React + Vite + Tailwin
    ```bash
    npx wrangler login
    ```
-2. Create the D1 database and R2 bucket:
+2. Create the D1 database (or let Wrangler auto-provision it on deploy):
    ```bash
    npx wrangler d1 create shopshowcase-db
-   npx wrangler r2 bucket create shopshowcase-images
    ```
-   *(If `d1 create` prints a `database_id`, paste it into `d1_databases[0].database_id` inside `wrangler.jsonc`.)*
-3. Set your production Admin password & session secret (never stored in code):
+3. Set your production Admin password & session secret in Cloudflare Dashboard (**Variables & Secrets**) or via CLI:
    ```bash
    npx wrangler secret put ADMIN_PASSWORD
    npx wrangler secret put SESSION_SECRET
@@ -45,8 +44,3 @@ A Cloudflare Workers full-stack product showcase website (React + Vite + Tailwin
    ```bash
    npm run deploy
    ```
-5. *(Optional)* Run schema manually on remote D1 (auto-initializes on first request too):
-   ```bash
-   npm run db:migrate:remote
-   ```
-6. Open your live `https://arihant-hosiery.<your-subdomain>.workers.dev/admin`, sign in with your `ADMIN_PASSWORD`, and update your real **WhatsApp Number** & **Phone Number** under **Shop Address & WhatsApp**.

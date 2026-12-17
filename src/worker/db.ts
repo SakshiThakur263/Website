@@ -16,7 +16,7 @@ export function slugify(input: string): string {
 export async function ensureDatabaseReady(db: D1Database): Promise<void> {
   // Fast path: skip DDL/PRAGMA checks once schema, ads table & Arihant Hosiery seed are in place
   try {
-    const [quick, adsCheck] = await Promise.all([
+    const [quick, adsCheck, mediaCheck] = await Promise.all([
       db
         .prepare(
           "SELECT id, shop_name, email, shop_address, hero_video_url FROM shop_settings WHERE id = 1"
@@ -29,10 +29,12 @@ export async function ensureDatabaseReady(db: D1Database): Promise<void> {
           hero_video_url: string;
         }>(),
       db.prepare("SELECT count(*) as cnt FROM ads").first<{ cnt: number }>(),
+      db.prepare("SELECT count(*) as cnt FROM media_files").first<{ cnt: number }>(),
     ]);
     if (
       quick &&
       adsCheck !== null &&
+      mediaCheck !== null &&
       quick.shop_name !== "Urban Craft Store" &&
       !quick.shop_address.includes("MG Road Arcade")
     ) {
@@ -112,6 +114,23 @@ export async function ensureDatabaseReady(db: D1Database): Promise<void> {
         active INTEGER NOT NULL DEFAULT 1,
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS media_files (
+        id TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS media_chunks (
+        file_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (file_id, chunk_index),
+        FOREIGN KEY (file_id) REFERENCES media_files(id) ON DELETE CASCADE
       )
     `),
   ]);

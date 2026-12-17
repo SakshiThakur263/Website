@@ -8,6 +8,22 @@ CREATE TABLE IF NOT EXISTS categories (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Uploaded media files (stored in D1 so no external R2 bucket is required)
+CREATE TABLE IF NOT EXISTS media_files (
+  id TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS media_chunks (
+  file_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (file_id, chunk_index),
+  FOREIGN KEY (file_id) REFERENCES media_files(id) ON DELETE CASCADE
+);
+
 -- Products table (linked to categories)
 CREATE TABLE IF NOT EXISTS products (
   id TEXT PRIMARY KEY,
@@ -68,4 +84,20 @@ CREATE TABLE IF NOT EXISTS ads (
   active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Uploaded media files (stored in D1 so no external R2 bucket is required)
+CREATE TABLE IF NOT EXISTS media_files (
+  id TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS media_chunks (
+  file_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (file_id, chunk_index),
+  FOREIGN KEY (file_id) REFERENCES media_files(id) ON DELETE CASCADE
 );

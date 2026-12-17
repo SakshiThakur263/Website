@@ -34,7 +34,8 @@ const ALLOWED_VIDEO_TYPES: Record<string, string> = {
 };
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
-const MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_VIDEO_BYTES = 10 * 1024 * 1024; // 10 MB (D1 chunked storage)
+const MEDIA_CHUNK_BYTES = 256 * 1024; // 256 KB per D1 BLOB chunk
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -64,7 +65,7 @@ app.onError((err, c) => {
   return c.json({ error: "Internal server error" }, 500);
 });
 
-function extractR2Key(imageUrl: string): string | null {
+function extractMediaKey(imageUrl: string): string | null {
   const prefix = "/api/images/";
   if (!imageUrl.startsWith(prefix)) {
     return null;
@@ -73,14 +74,46 @@ function extractR2Key(imageUrl: string): string | null {
   return key.length > 0 ? key : null;
 }
 
-async function deleteR2ImagesForUrls(bucket: R2Bucket, urls: string[]): Promise<void> {
+function toUint8Array(raw: unknown): Uint8Array {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (Array.isArray(raw)) return Uint8Array.from(raw);
+  return new Uint8Array(0);
+}
+
+function parseByteRange(
+  rangeHeader: string,
+  totalSize: number
+): { start: number; end: number } | null {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return null;
+  const [, startStr, endStr] = match;
+  let start = startStr ? Number(startStr) : 0;
+  let end = endStr ? Number(endStr) : totalSize - 1;
+  if (!startStr && endStr) {
+    const suffix = Number(endStr);
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize) {
+    return null;
+  }
+  end = Math.min(end, totalSize - 1);
+  return start <= end ? { start, end } : null;
+}
+
+async function deleteMediaForUrls(db: D1Database, urls: string[]): Promise<void> {
   const keys = Array.from(
-    new Set(urls.map(extractR2Key).filter((k): k is string => k !== null))
+    new Set(urls.map(extractMediaKey).filter((k): k is string => k !== null))
   );
   if (keys.length === 0) {
     return;
   }
-  await bucket.delete(keys);
+  const placeholders = keys.map(() => "?").join(", ");
+  await db.batch([
+    db.prepare(`DELETE FROM media_chunks WHERE file_id IN (${placeholders})`).bind(...keys),
+    db.prepare(`DELETE FROM media_files WHERE id IN (${placeholders})`).bind(...keys),
+  ]);
 }
 
 async function isAuthenticated(c: Context<{ Bindings: Env }>): Promise<boolean> {
@@ -130,35 +163,59 @@ app.get("/api/demo-art/:slug", (c) => {
 });
 
 app.get("/api/images/*", async (c) => {
+  await ensureDatabaseReady(c.env.DB);
   const key = c.req.path.replace(/^\/api\/images\//, "");
   if (!key || key.includes("..")) {
     return c.json({ error: "Invalid media key" }, 400);
   }
-  const rangeHeader = c.req.header("range");
-  const object = await c.env.BUCKET.get(
-    key,
-    rangeHeader ? { range: c.req.raw.headers } : undefined
-  );
-  if (!object) {
+  const meta = await c.env.DB.prepare("SELECT content_type, size FROM media_files WHERE id = ?")
+    .bind(key)
+    .first<{ content_type: string; size: number }>();
+  if (!meta) {
     return c.json({ error: "Media not found" }, 404);
   }
+
+  const totalSize = Number(meta.size);
+  const rangeHeader = c.req.header("range");
+  const parsedRange = rangeHeader ? parseByteRange(rangeHeader, totalSize) : null;
+
+  const startByte = parsedRange ? parsedRange.start : 0;
+  const endByte = parsedRange ? parsedRange.end : totalSize - 1;
+  const startChunk = Math.floor(startByte / MEDIA_CHUNK_BYTES);
+  const endChunk = totalSize > 0 ? Math.floor(endByte / MEDIA_CHUNK_BYTES) : 0;
+
+  const { results: chunkRows } = await c.env.DB.prepare(
+    "SELECT chunk_index, data FROM media_chunks WHERE file_id = ? AND chunk_index BETWEEN ? AND ? ORDER BY chunk_index ASC"
+  )
+    .bind(key, startChunk, endChunk)
+    .all<{ chunk_index: number; data: unknown }>();
+
+  const outLength = totalSize > 0 ? endByte - startByte + 1 : 0;
+  const bodyBytes = new Uint8Array(outLength);
+  for (const row of chunkRows) {
+    const chunkBytes = toUint8Array(row.data);
+    const chunkGlobalStart = Number(row.chunk_index) * MEDIA_CHUNK_BYTES;
+    const chunkGlobalEnd = chunkGlobalStart + chunkBytes.byteLength - 1;
+    const copyStart = Math.max(startByte, chunkGlobalStart);
+    const copyEnd = Math.min(endByte, chunkGlobalEnd);
+    if (copyStart <= copyEnd) {
+      const srcOffset = copyStart - chunkGlobalStart;
+      const dstOffset = copyStart - startByte;
+      const sliceLen = copyEnd - copyStart + 1;
+      bodyBytes.set(chunkBytes.subarray(srcOffset, srcOffset + sliceLen), dstOffset);
+    }
+  }
+
   const headers = new Headers();
-  headers.set("Content-Type", object.httpMetadata?.contentType || "application/octet-stream");
+  headers.set("Content-Type", meta.content_type || "application/octet-stream");
   headers.set("Accept-Ranges", "bytes");
   headers.set("Cache-Control", "public, max-age=31536000, immutable");
-  if (object.httpEtag) {
-    headers.set("ETag", object.httpEtag);
+  headers.set("Content-Length", String(outLength));
+  if (parsedRange) {
+    headers.set("Content-Range", `bytes ${startByte}-${endByte}/${totalSize}`);
+    return new Response(bodyBytes, { status: 206, headers });
   }
-  if (rangeHeader && object.range && "offset" in object.range && "length" in object.range) {
-    const start = object.range.offset ?? 0;
-    const length = object.range.length ?? object.size - start;
-    const end = start + length - 1;
-    headers.set("Content-Range", `bytes ${start}-${end}/${object.size}`);
-    headers.set("Content-Length", String(length));
-    return new Response(object.body, { status: 206, headers });
-  }
-  headers.set("Content-Length", String(object.size));
-  return new Response(object.body, { status: 200, headers });
+  return new Response(bodyBytes, { status: 200, headers });
 });
 
 app.get("/api/storefront", async (c) => {
@@ -286,6 +343,7 @@ app.put("/api/admin/settings", async (c) => {
 });
 
 app.post("/api/admin/upload", async (c) => {
+  await ensureDatabaseReady(c.env.DB);
   const formData = await c.req.formData();
   const file = formData.get("file");
 
@@ -309,7 +367,7 @@ app.post("/api/admin/upload", async (c) => {
   const maxBytes = videoExt ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
   if (file.size > maxBytes) {
     return c.json(
-      { error: `File exceeds ${videoExt ? "25 MB video" : "5 MB image"} limit.` },
+      { error: `File exceeds ${videoExt ? "10 MB video" : "5 MB image"} limit.` },
       400
     );
   }
@@ -317,12 +375,29 @@ app.post("/api/admin/upload", async (c) => {
   const folder = videoExt ? "videos" : "products";
   const ext = videoExt ?? imageExt;
   const key = `${folder}/${crypto.randomUUID()}.${ext}`;
-  await c.env.BUCKET.put(key, file.stream(), {
-    httpMetadata: {
-      contentType: file.type,
-    },
-  });
+  const bytes = new Uint8Array(await file.arrayBuffer());
 
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare("INSERT INTO media_files (id, content_type, size) VALUES (?, ?, ?)").bind(
+      key,
+      file.type,
+      bytes.byteLength
+    ),
+  ];
+
+  let chunkIdx = 0;
+  for (let offset = 0; offset < bytes.byteLength || chunkIdx === 0; offset += MEDIA_CHUNK_BYTES) {
+    const slice = bytes.subarray(offset, offset + MEDIA_CHUNK_BYTES);
+    statements.push(
+      c.env.DB.prepare(
+        "INSERT INTO media_chunks (file_id, chunk_index, data) VALUES (?, ?, ?)"
+      ).bind(key, chunkIdx, slice)
+    );
+    chunkIdx++;
+    if (bytes.byteLength === 0) break;
+  }
+
+  await c.env.DB.batch(statements);
   return c.json({ url: `/api/images/${key}`, key }, 201);
 });
 
@@ -428,7 +503,7 @@ app.delete("/api/admin/categories/:id", async (c) => {
     return c.json({ error: "Category not found" }, 404);
   }
 
-  c.executionCtx.waitUntil(deleteR2ImagesForUrls(c.env.BUCKET, urlsToDelete));
+  c.executionCtx.waitUntil(deleteMediaForUrls(c.env.DB, urlsToDelete));
 
   const categories = await listCategories(c.env.DB);
   return c.json({ ok: true, deletedProducts: items.length, categories });
@@ -569,7 +644,7 @@ app.put("/api/admin/products/:id", async (c) => {
     .run();
 
   if (existing.image_url && existing.image_url !== newImageUrl) {
-    c.executionCtx.waitUntil(deleteR2ImagesForUrls(c.env.BUCKET, [existing.image_url]));
+    c.executionCtx.waitUntil(deleteMediaForUrls(c.env.DB, [existing.image_url]));
   }
 
   const products = await listProducts(c.env.DB);
@@ -601,7 +676,7 @@ app.delete("/api/admin/products/:id", async (c) => {
   } catch {
     // Ignore malformed JSON
   }
-  c.executionCtx.waitUntil(deleteR2ImagesForUrls(c.env.BUCKET, urls));
+  c.executionCtx.waitUntil(deleteMediaForUrls(c.env.DB, urls));
 
   const products = await listProducts(c.env.DB);
   return c.json({ ok: true, products });
@@ -655,7 +730,7 @@ app.post("/api/admin/products/bulk-delete", async (c) => {
     }
   }
 
-  c.executionCtx.waitUntil(deleteR2ImagesForUrls(c.env.BUCKET, urls));
+  c.executionCtx.waitUntil(deleteMediaForUrls(c.env.DB, urls));
 
   const products = await listProducts(c.env.DB);
   return c.json({ ok: true, deletedCount: rows.length, products });
@@ -753,7 +828,7 @@ app.put("/api/admin/ads/:id", async (c) => {
     .run();
 
   if (existing.image_url && existing.image_url !== newImageUrl) {
-    c.executionCtx.waitUntil(deleteR2ImagesForUrls(c.env.BUCKET, [existing.image_url]));
+    c.executionCtx.waitUntil(deleteMediaForUrls(c.env.DB, [existing.image_url]));
   }
 
   const ads = await listAds(c.env.DB);
@@ -773,7 +848,7 @@ app.delete("/api/admin/ads/:id", async (c) => {
 
   await c.env.DB.prepare("DELETE FROM ads WHERE id = ?").bind(id).run();
   if (existing.image_url) {
-    c.executionCtx.waitUntil(deleteR2ImagesForUrls(c.env.BUCKET, [existing.image_url]));
+    c.executionCtx.waitUntil(deleteMediaForUrls(c.env.DB, [existing.image_url]));
   }
 
   const ads = await listAds(c.env.DB);

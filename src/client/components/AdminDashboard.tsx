@@ -236,7 +236,7 @@ export function AdminDashboard({
     try {
       const url = await uploadProductImage(file);
       setProductForm((prev) => ({ ...prev, image_url: url }));
-      showToast("ok", "Image uploaded to Cloudflare R2 storage.");
+      showToast("ok", "Image uploaded.");
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : "Image upload failed");
     } finally {
@@ -1227,7 +1227,7 @@ export function AdminDashboard({
             <div className="grid gap-4 rounded-2xl border border-stone-200 bg-stone-50 p-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-stone-700">
-                  Hero Background Video (MP4 / WebM, max 25 MB)
+                  Hero Background Video (MP4 / WebM, max 10 MB)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#6D1D36] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#57152A]">
@@ -1439,7 +1439,7 @@ export function AdminDashboard({
                         try {
                           const url = await uploadProductImage(file);
                           setAdForm((prev) => ({ ...prev, image_url: url }));
-                          showToast("ok", "Ad image uploaded to R2.");
+                          showToast("ok", "Ad image uploaded.");
                         } catch (err) {
                           showToast("err", err instanceof Error ? err.message : "Upload failed");
                         } finally {
@@ -1773,7 +1773,7 @@ export function AdminDashboard({
                     ) : (
                       <Upload className="h-4 w-4" />
                     )}
-                    {uploadingImage ? "Uploading..." : "Upload Photo (R2)"}
+                    {uploadingImage ? "Uploading..." : "Upload Photo"}
                     <input
                       type="file"
                       accept="image/jpeg,image/png,image/webp,image/gif,image/avif"

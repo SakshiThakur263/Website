@@ -114,122 +114,6 @@ function createLocalD1(dbFilePath: string) {
   };
 }
 
-function parseByteRange(rangeHeader: string, totalSize: number): { offset: number; length: number } | null {
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-  if (!match) return null;
-  const [, startStr, endStr] = match;
-  let start = startStr ? Number(startStr) : 0;
-  let end = endStr ? Number(endStr) : totalSize - 1;
-  if (!startStr && endStr) {
-    const suffix = Number(endStr);
-    start = Math.max(0, totalSize - suffix);
-    end = totalSize - 1;
-  }
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize) {
-    return null;
-  }
-  end = Math.min(end, totalSize - 1);
-  return { offset: start, length: Math.max(0, end - start + 1) };
-}
-
-function createLocalR2(bucketRoot: string) {
-  fs.mkdirSync(bucketRoot, { recursive: true });
-
-  const resolveKeyPath = (key: string) => {
-    const normalized = path.normalize(key).replace(/^(\.\.(\/|\\|$))+/, "");
-    const target = path.resolve(bucketRoot, normalized);
-    if (!target.startsWith(path.resolve(bucketRoot))) {
-      throw new Error("Invalid R2 key path");
-    }
-    return target;
-  };
-
-  return {
-    async put(
-      key: string,
-      value: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob,
-      options?: { httpMetadata?: { contentType?: string } }
-    ) {
-      const target = resolveKeyPath(key);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const buf = Buffer.from(await new Response(value as BodyInit).arrayBuffer());
-      fs.writeFileSync(target, buf);
-      const meta = {
-        contentType: options?.httpMetadata?.contentType || "application/octet-stream",
-        httpEtag: `"local-${buf.length}"`,
-        size: buf.length,
-      };
-      fs.writeFileSync(`${target}.meta.json`, JSON.stringify(meta));
-      return { key, size: buf.length, httpEtag: meta.httpEtag };
-    },
-
-    async get(key: string, options?: { range?: Headers | { offset?: number; length?: number } }) {
-      const target = resolveKeyPath(key);
-      if (!fs.existsSync(target)) return null;
-      const fullBuf = fs.readFileSync(target);
-      let meta = {
-        contentType: "application/octet-stream",
-        httpEtag: `"local-${fullBuf.length}"`,
-        size: fullBuf.length,
-      };
-      const metaPath = `${target}.meta.json`;
-      if (fs.existsSync(metaPath)) {
-        try {
-          meta = { ...meta, ...JSON.parse(fs.readFileSync(metaPath, "utf8")) };
-        } catch {
-          // Ignore malformed local metadata
-        }
-      }
-
-      let slice = fullBuf;
-      let rangeObj: { offset: number; length: number } | undefined;
-
-      if (options?.range) {
-        if (options.range instanceof Headers) {
-          const hdr = options.range.get("range");
-          if (hdr) {
-            const parsed = parseByteRange(hdr, fullBuf.length);
-            if (parsed) {
-              rangeObj = parsed;
-              slice = fullBuf.subarray(parsed.offset, parsed.offset + parsed.length);
-            }
-          }
-        } else {
-          const offset = options.range.offset ?? 0;
-          const length = options.range.length ?? fullBuf.length - offset;
-          rangeObj = { offset, length };
-          slice = fullBuf.subarray(offset, offset + length);
-        }
-      }
-
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new Uint8Array(slice));
-          controller.close();
-        },
-      });
-
-      return {
-        key,
-        size: fullBuf.length,
-        httpEtag: meta.httpEtag,
-        httpMetadata: { contentType: meta.contentType },
-        range: rangeObj,
-        body,
-      };
-    },
-
-    async delete(keys: string | string[]) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const k of list) {
-        const target = resolveKeyPath(k);
-        if (fs.existsSync(target)) fs.unlinkSync(target);
-        if (fs.existsSync(`${target}.meta.json`)) fs.unlinkSync(`${target}.meta.json`);
-      }
-    },
-  };
-}
-
 function readNodeRequestBody(req: IncomingMessage): Promise<Buffer | undefined> {
   if (req.method === "GET" || req.method === "HEAD") {
     return Promise.resolve(undefined);
@@ -249,7 +133,6 @@ export function localCloudflareDevPlugin(): Plugin {
     configureServer(server) {
       const rootDir = server.config.root || process.cwd();
       const db = createLocalD1(path.join(rootDir, ".wrangler", "local-node-d1.sqlite"));
-      const bucket = createLocalR2(path.join(rootDir, ".wrangler", "local-node-r2"));
 
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next) => {
         const reqUrl = req.url || "/";
@@ -272,7 +155,6 @@ export function localCloudflareDevPlugin(): Plugin {
           const devVars = loadDevVars(rootDir);
           const env = {
             DB: db,
-            BUCKET: bucket,
             ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || devVars.ADMIN_PASSWORD || "",
             SESSION_SECRET: process.env.SESSION_SECRET || devVars.SESSION_SECRET || "",
           };
